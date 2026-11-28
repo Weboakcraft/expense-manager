@@ -65,7 +65,9 @@
     inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/>',
     users: '<path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/>',
     tag: '<path d="M20.59 13.41 13.42 20.59a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><path d="M7 7h.01"/>',
-    check: '<path d="M20 6 9 17l-5-5"/>'
+    check: '<path d="M20 6 9 17l-5-5"/>',
+    book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/><path d="M9 7h7M9 11h5"/>',
+    calendar: '<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>'
   };
   function icon(name, cls) { return '<svg class="ic ' + (cls || "") + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + (I[name] || "") + "</svg>"; }
 
@@ -154,6 +156,8 @@
     { id: "transactions", label: "Transactions", icon: "list", perm: "dashboard" },
     { id: "add", label: "New Entry", icon: "plus", perm: "add" },
     { id: "reports", label: "Reports", icon: "chart", perm: "dashboard" },
+    { id: "daybook", label: "Daybook", icon: "book", perm: "dashboard" },
+    { id: "monthly", label: "Monthly Summary", icon: "calendar", perm: "dashboard" },
     { sep: true },
     { id: "masters", label: "Masters", icon: "layers", perm: "masters" },
     { id: "users", label: "Users", icon: "users", perm: "masters" },
@@ -213,9 +217,9 @@
   function go(view) {
     Store.view = view;
     document.querySelectorAll(".nav-item, .bn-item[data-view]").forEach(function (n) { n.classList.toggle("active", n.getAttribute("data-view") === view); });
-    var more = document.querySelector(".bn-more"); if (more) more.classList.toggle("active", ["masters", "users", "audit", "settings"].indexOf(view) >= 0);
+    var more = document.querySelector(".bn-more"); if (more) more.classList.toggle("active", ["daybook", "monthly", "masters", "users", "audit", "settings"].indexOf(view) >= 0);
     window.scrollTo(0, 0);
-    var titles = { dashboard: "Dashboard", transactions: "Transactions", add: "New Entry", reports: "Reports & Analytics", masters: "Master Data", users: "Users & Permissions", audit: "Audit Log", settings: "Settings" };
+    var titles = { dashboard: "Dashboard", transactions: "Transactions", add: "New Entry", reports: "Reports & Analytics", daybook: "Daybook Report", monthly: "Monthly Summary", masters: "Master Data", users: "Users & Permissions", audit: "Audit Log", settings: "Settings" };
     if (el("page-title")) el("page-title").textContent = titles[view] || view;
     var app = el("app"); if (app) app.classList.remove("nav-open");
     var v = el("view"); if (v) { v.innerHTML = ""; (Views[view] || Views.dashboard)(v); }
@@ -273,15 +277,19 @@
       var r = current(), my = ++seq;
       rangeLbl.textContent = r.from || r.to ? "Showing " + (r.from === r.to ? fmtD(r.from) : fmtD(r.from) + " – " + fmtD(r.to)) + " (by Expense Date)" : "Showing all time";
       var dq = { filters: r }, lq = { filters: { page: 1, pageSize: 8, from: r.from, to: r.to } };
-      var cd = API.peek("dashboard", dq), cl = API.peek("listTransactions", lq), shown = null;
-      if (cd && cl) { paint(cd, cl, true); shown = JSON.stringify([cd, cl]); }
+      // Last month's closing balance: every active (non-deleted) record dated up to the
+      // last day of the previous month — independent of the range picked above.
+      var t0 = new Date(), prevEnd = iso(new Date(t0.getFullYear(), t0.getMonth(), 0));
+      var pq = { filters: { from: "", to: prevEnd } };
+      var cd = API.peek("dashboard", dq), cl = API.peek("listTransactions", lq), cp = API.peek("dashboard", pq), shown = null;
+      if (cd && cl && cp) { paint(cd, cl, cp, true); shown = JSON.stringify([cd, cl, cp]); }
       else if (!silent) { body.innerHTML = ""; loader(body); }
-      Promise.all([API.call("dashboard", dq), API.call("listTransactions", lq)]).then(function (res) {
+      Promise.all([API.call("dashboard", dq), API.call("listTransactions", lq), API.call("dashboard", pq)]).then(function (res) {
         if (my !== seq) return; // a newer request is on its way
         if (shown && res[0].ok && JSON.stringify(res) === shown) { updated.textContent = "Live · updated " + new Date().toLocaleTimeString("en-IN"); return; }
-        paint(res[0], res[1], false);
+        paint(res[0], res[1], res[2], false);
       });
-      function paint(d, list, fromCache) {
+      function paint(d, list, prev, fromCache) {
         body.innerHTML = "";
         if (!d.ok) return body.appendChild(errorCard(d.error));
         var k = d.kpis;
@@ -290,7 +298,12 @@
           kpi("Cash in Hand", money0(k.cashInHand), k.cashStatus, (k.cashStatus === "critical" ? "Below critical ₹" + k.criticalBelow : k.cashStatus === "warning" ? "Below warning ₹" + k.warningBelow : "Healthy") + " · overall balance", "wallet"),
           kpi("Received", money0(k.totalIn), "in", "In selected period", "down"),
           kpi("Paid Out", money0(k.totalOut), "out", k.count + " transactions in period", "up"),
-          kpi("Today's Spend", money0(k.todaySpend), k.spike ? "warn" : "", k.spike ? "⚠ Unusual vs 30-day avg" : "Avg/day (30d): " + money0(k.avgDailySpend), "chart")
+          kpi("Today's Spend", money0(k.todaySpend), k.spike ? "warn" : "", k.spike ? "⚠ Unusual vs 30-day avg" : "Avg/day (30d): " + money0(k.avgDailySpend), "chart"),
+          (function () {
+            var pk = prev && prev.ok && prev.kpis;
+            var close = pk ? (pk.openingBalance || 0) + pk.totalIn - pk.totalOut : null;
+            return kpi("Last Month Closing", close === null ? "—" : money0(close), close !== null && close < 0 ? "critical" : "", "As on " + fmtD(prevEnd), "wallet");
+          })()
         ]));
         var span = r.from && r.to ? (FMT.dmyToDate(FMT.isoToDMY(r.to)) - FMT.dmyToDate(FMT.isoToDMY(r.from))) / 86400000 : 999;
         var flow = span <= 62
@@ -321,22 +334,23 @@
     var every = Math.ceil(data.length / 12), bars = "", labels = "";
     data.forEach(function (m, i) {
       var x = pad + i * bw, gap = bw * 0.18, each = (bw - gap * 2) / 2;
-      bars += '<rect x="' + (x + gap) + '" y="' + y(m.in) + '" width="' + each + '" height="' + (H - pad - y(m.in)) + '" rx="2" fill="#1f8a54"><title>' + esc(m.label) + ' · In ' + money0(m.in) + '</title></rect>';
-      bars += '<rect x="' + (x + gap + each) + '" y="' + y(m.out) + '" width="' + each + '" height="' + (H - pad - y(m.out)) + '" rx="2" fill="#b5742a"><title>' + esc(m.label) + ' · Out ' + money0(m.out) + '</title></rect>';
+      bars += '<rect x="' + (x + gap) + '" y="' + y(m.in) + '" width="' + each + '" height="' + (H - pad - y(m.in)) + '" rx="3" fill="var(--ok)"><title>' + esc(m.label) + ' · In ' + money0(m.in) + '</title></rect>';
+      bars += '<rect x="' + (x + gap + each) + '" y="' + y(m.out) + '" width="' + each + '" height="' + (H - pad - y(m.out)) + '" rx="3" fill="var(--accent)"><title>' + esc(m.label) + ' · Out ' + money0(m.out) + '</title></rect>';
       if (i % every === 0) labels += '<text x="' + (x + bw / 2) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--ink-3)">' + esc(m.label) + '</text>';
     });
     var gl = ""; for (var g = 0; g <= 3; g++) { var gy = pad + (H - pad * 2) * g / 3; gl += '<line x1="' + pad + '" y1="' + gy + '" x2="' + (W - pad) + '" y2="' + gy + '" stroke="var(--border)" stroke-width="1"/>'; }
     var box = h("div", {});
     box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart" preserveAspectRatio="xMidYMid meet">' + gl + bars + labels + '</svg>';
     box.appendChild(h("div", { class: "legend" }, [
-      h("span", { class: "li", html: '<span class="sw" style="background:#1f8a54"></span>Received' }),
-      h("span", { class: "li", html: '<span class="sw" style="background:#b5742a"></span>Paid out' })
+      h("span", { class: "li", html: '<span class="sw" style="background:var(--ok)"></span>Received' }),
+      h("span", { class: "li", html: '<span class="sw" style="background:var(--accent)"></span>Paid out' })
     ]));
     return box;
   }
   function kpi(label, val, cls, sub, ic) {
     return h("div", { class: "kpi " + (cls || "") }, [
       h("div", { class: "k-strip" }),
+      ic ? h("div", { class: "k-ic", html: icon(ic) }) : null,
       h("div", { class: "k-label" }, [label]),
       h("div", { class: "k-val" }, [val]),
       h("div", { class: "k-sub" }, [sub])
@@ -350,7 +364,7 @@
   function errorCard(msg) { return h("div", { class: "card pad" }, [h("div", { class: "empty", html: icon("alert") + "<div>" + esc(msg || "Something went wrong") + "</div>" })]); }
 
   /* ----- charts (SVG) ----- */
-  var PALETTE = ["#0f6e5c", "#b5742a", "#2b6cb0", "#8a5cf6", "#d9534f", "#1f8a54", "#c9a227", "#5b6b73", "#d16ba5", "#4cc3a7"];
+  var PALETTE = ["#1d4ed8", "#f59e0b", "#0891b2", "#7c3aed", "#dc2626", "#059669", "#60a5fa", "#64748b", "#db2777", "#14b8a6"];
   function donutBlock(data) {
     var total = data.reduce(function (a, b) { return a + b.value; }, 0) || 1;
     var top = data.slice(0, 8);
@@ -359,6 +373,7 @@
     var R = 70, r = 44, cx = 90, cy = 90, acc = 0;
     var segs = top.map(function (d, i) {
       var frac = d.value / total, a0 = acc * 2 * Math.PI - Math.PI / 2; acc += frac; var a1 = acc * 2 * Math.PI - Math.PI / 2;
+      if (frac >= 0.9999) return '<circle cx="' + cx + '" cy="' + cy + '" r="' + ((R + r) / 2) + '" fill="none" stroke="' + PALETTE[i % PALETTE.length] + '" stroke-width="' + (R - r) + '"/>'; // single 100% slice
       var large = frac > 0.5 ? 1 : 0;
       var x0 = cx + R * Math.cos(a0), y0 = cy + R * Math.sin(a0), x1 = cx + R * Math.cos(a1), y1 = cy + R * Math.sin(a1);
       var xi1 = cx + r * Math.cos(a1), yi1 = cy + r * Math.sin(a1), xi0 = cx + r * Math.cos(a0), yi0 = cy + r * Math.sin(a0);
@@ -394,8 +409,8 @@
     var bars = "", labels = "";
     data.forEach(function (m, i) {
       var x = pad + i * bw, gap = bw * 0.18, each = (bw - gap * 2) / 2;
-      bars += '<rect x="' + (x + gap) + '" y="' + y(m.in) + '" width="' + each + '" height="' + (H - pad - y(m.in)) + '" rx="2" fill="#1f8a54"><title>In ' + money0(m.in) + '</title></rect>';
-      bars += '<rect x="' + (x + gap + each) + '" y="' + y(m.out) + '" width="' + each + '" height="' + (H - pad - y(m.out)) + '" rx="2" fill="#b5742a"><title>Out ' + money0(m.out) + '</title></rect>';
+      bars += '<rect x="' + (x + gap) + '" y="' + y(m.in) + '" width="' + each + '" height="' + (H - pad - y(m.in)) + '" rx="3" fill="var(--ok)"><title>In ' + money0(m.in) + '</title></rect>';
+      bars += '<rect x="' + (x + gap + each) + '" y="' + y(m.out) + '" width="' + each + '" height="' + (H - pad - y(m.out)) + '" rx="3" fill="var(--accent)"><title>Out ' + money0(m.out) + '</title></rect>';
       var lbl = m.month.slice(2).replace("-", "/");
       labels += '<text x="' + (x + bw / 2) + '" y="' + (H - 8) + '" text-anchor="middle" font-size="10" fill="var(--ink-3)">' + lbl + '</text>';
     });
@@ -403,8 +418,8 @@
     var box = h("div", {});
     box.innerHTML = '<svg viewBox="0 0 ' + W + ' ' + H + '" class="chart" preserveAspectRatio="xMidYMid meet">' + gl + bars + labels + '</svg>';
     box.appendChild(h("div", { class: "legend" }, [
-      h("span", { class: "li", html: '<span class="sw" style="background:#1f8a54"></span>Received' }),
-      h("span", { class: "li", html: '<span class="sw" style="background:#b5742a"></span>Paid out' })
+      h("span", { class: "li", html: '<span class="sw" style="background:var(--ok)"></span>Received' }),
+      h("span", { class: "li", html: '<span class="sw" style="background:var(--accent)"></span>Paid out' })
     ]));
     return box;
   }
@@ -611,7 +626,7 @@
     f.billProof = proofPicker(existing ? existing.billProof : "");
     f.payProof = proofPicker(existing ? existing.refProof : "");
     // 1. automatic, read-only timestamp (server stamps the real value on save)
-    f.timestamp = h("input", { class: "input", type: "text", readonly: "readonly", tabindex: "-1", style: "background:var(--bg-2,#f1efea);cursor:not-allowed" });
+    f.timestamp = h("input", { class: "input", type: "text", readonly: "readonly", tabindex: "-1", style: "background:var(--surface-3);cursor:not-allowed" });
     function nowStamp() { var d = new Date(), p = function (n) { return (n < 10 ? "0" : "") + n; }; return p(d.getDate()) + "/" + p(d.getMonth() + 1) + "/" + d.getFullYear() + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds()); }
     if (existing) f.timestamp.value = existing.timestamp || "";
     else {
@@ -737,6 +752,221 @@
         holder.appendChild(g);
         var g2 = h("div", { class: "grid-2", style: "margin-top:16px" }, [card("Spending by category", barsBlock(arr(byCat).slice(0, 10))), card("Top payees", barsBlock(arr(byEmp).slice(0, 10)))]);
         holder.appendChild(g2);
+      });
+    }
+    run();
+  };
+
+  /* ----- Ledger helpers shared by Daybook + Monthly Summary -----
+     Built from the live transaction records (deleted rows excluded), so both
+     sections always reflect adds / edits / deletes on the next load. */
+  var MONTHS_L = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  var MONTHS_S = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var DAYS_L = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+  function p2(n) { return (n < 10 ? "0" : "") + n; }
+  function isoOf(d) { return d.getFullYear() + "-" + p2(d.getMonth() + 1) + "-" + p2(d.getDate()); }
+  function fmtIso(s) { var p = String(s).split("-"); return +p[2] + " " + MONTHS_S[+p[1] - 1] + " " + p[0]; }
+  function loadLedger() {
+    return Promise.all([
+      API.call("dashboard", {}),
+      API.call("listTransactions", { filters: { page: 1, pageSize: 100000 } })
+    ]).then(function (res) {
+      var d = res[0], l = res[1];
+      if (!d || !d.ok) return { ok: false, error: (d && d.error) || "Could not load balances" };
+      if (!l || !l.ok) return { ok: false, error: (l && l.error) || "Could not load transactions" };
+      var days = {}, undated = 0;
+      (l.rows || []).forEach(function (r) {
+        if (r.recordStatus === "Deleted") return;
+        var dt = FMT.dmyToDate(r.expenseDate);
+        if (!dt) { undated++; return; }
+        var key = isoOf(dt);
+        var e = days[key] || (days[key] = { key: key, date: dt, in: 0, out: 0, n: 0 });
+        var amt = FMT.num(r.amount);
+        if (String(r.type).toUpperCase() === "PAYMENT PAID") e.out += amt; else e.in += amt; // RECV + RECV FROM EMPLOYEE = inward
+        e.n++;
+      });
+      var opening = Number(d.kpis.openingBalance) || 0, bal = opening;
+      var list = Object.keys(days).sort().map(function (k) {
+        var e = days[k]; e.open = bal; bal += e.in - e.out; e.close = bal; return e; // closing carries forward
+      });
+      return { ok: true, opening: opening, days: list, closing: bal, undated: undated };
+    });
+  }
+  function moneyCell(val, kind) {
+    if (!val) return h("td", { class: "r" }, [h("span", { class: "zero" }, ["—"])]);
+    return h("td", { class: "r" }, [h("span", { class: "amt " + kind }, [money0(val)])]);
+  }
+
+  /* ----- Daybook Report ----- */
+  Views.daybook = function (v) {
+    var t = new Date(); t.setHours(0, 0, 0, 0);
+    var fyStart = new Date(t.getMonth() >= 3 ? t.getFullYear() : t.getFullYear() - 1, 3, 1); // Indian FY: 1 Apr
+    function rangeFor(k) {
+      if (k === "month") return { from: isoOf(new Date(t.getFullYear(), t.getMonth(), 1)), to: isoOf(t) };
+      if (k === "last") return { from: isoOf(new Date(t.getFullYear(), t.getMonth() - 1, 1)), to: isoOf(new Date(t.getFullYear(), t.getMonth(), 0)) };
+      if (k === "fy") return { from: isoOf(fyStart), to: isoOf(t) };
+      if (k === "custom") return { from: LS.get("oc_db_from") || isoOf(new Date(t.getFullYear(), t.getMonth(), 1)), to: LS.get("oc_db_to") || isoOf(t) };
+      return { from: "", to: "" };
+    }
+    var keys = [["month", "This Month"], ["last", "Last Month"], ["fy", "This FY"], ["all", "All Time"], ["custom", "Custom"]];
+    var cur = LS.get("oc_db_range") || "month", order = LS.get("oc_db_order") || "asc";
+    var pills = h("div", { class: "pill-tabs" });
+    keys.forEach(function (k) { pills.appendChild(h("button", { "data-k": k[0], onclick: function () { cur = k[0]; LS.set("oc_db_range", cur); sync(); run(); } }, [k[1]])); });
+    var fromI = h("input", { class: "input", type: "date", style: "width:160px;flex:none" });
+    var toI = h("input", { class: "input", type: "date", style: "width:160px;flex:none" });
+    var applyB = h("button", { class: "btn sm primary", style: "flex:none", onclick: function () {
+      if (fromI.value && toI.value && fromI.value > toI.value) { toast("From date is after To date", "err"); return; }
+      LS.set("oc_db_from", fromI.value); LS.set("oc_db_to", toI.value); run(); } }, ["Apply"]);
+    var customBox = h("div", { class: "row", style: "gap:8px;flex-wrap:wrap;width:auto" }, [fromI, h("span", { class: "muted" }, ["to"]), toI, applyB]);
+    var orderB = h("button", { class: "btn sm", onclick: function () { order = order === "asc" ? "desc" : "asc"; LS.set("oc_db_order", order); paint(); } });
+    var exportB = h("button", { class: "btn sm", html: icon("download") + " Export", onclick: function () { exportCsv(); } });
+    var refreshB = h("button", { class: "btn sm ghost", onclick: function () { run(); } }, ["↻ Refresh"]);
+    v.appendChild(h("div", { class: "toolbar" }, [pills, customBox, h("div", { class: "grow" }), orderB, exportB, refreshB]));
+    var body = h("div", {}); v.appendChild(body);
+    var data = null, view = null;
+
+    function sync() {
+      Array.prototype.forEach.call(pills.children, function (b) { b.classList.toggle("active", b.getAttribute("data-k") === cur); });
+      customBox.style.display = cur === "custom" ? "" : "none";
+      if (cur === "custom") { var r = rangeFor("custom"); fromI.value = r.from; toI.value = r.to; }
+    }
+    function current() { return cur === "custom" ? { from: fromI.value, to: toI.value } : rangeFor(cur); }
+    function run() {
+      body.innerHTML = ""; loader(body);
+      loadLedger().then(function (L) { data = L; paint(); });
+    }
+    function paint() {
+      orderB.textContent = order === "asc" ? "↑ Oldest first" : "↓ Newest first";
+      body.innerHTML = "";
+      if (!data) return;
+      if (!data.ok) { body.appendChild(errorCard(data.error)); return; }
+      var r = current();
+      var bf = data.opening, rows = [], tin = 0, tout = 0, entries = 0;
+      data.days.forEach(function (e) {
+        if (r.from && e.key < r.from) { bf = e.close; return; }
+        if (r.to && e.key > r.to) return;
+        rows.push(e); tin += e.in; tout += e.out; entries += e.n;
+      });
+      var closing = bf + tin - tout;
+      view = { r: r, bf: bf, rows: rows, tin: tin, tout: tout, closing: closing };
+      var lbl = r.from || r.to ? (r.from ? fmtIso(r.from) : "Start") + " – " + (r.to ? fmtIso(r.to) : "Today") : "All time";
+
+      body.appendChild(h("div", { class: "kpis" }, [
+        kpi("Opening Balance", money0(bf), bf < 0 ? "critical" : "", r.from ? "Brought forward to " + fmtIso(r.from) : "Opening balance of the books", "wallet"),
+        kpi("Total Inward", money0(tin), "in", "Received in period", "down"),
+        kpi("Total Outward", money0(tout), "out", "Paid out in period", "up"),
+        kpi("Closing Balance", money0(closing), closing < 0 ? "critical" : "ok", rows.length ? "As on " + fmtIso(rows[rows.length - 1].key) : "No entries in period", "wallet")
+      ]));
+
+      var c = h("div", { class: "card" });
+      c.appendChild(h("div", { class: "card-h" }, [
+        h("h3", { class: "grow" }, ["Daybook · " + lbl]),
+        h("span", { class: "muted", style: "font-size:12.5px" }, [rows.length + " days · " + entries.toLocaleString("en-IN") + " entries"])
+      ]));
+      if (!rows.length) { c.appendChild(h("div", { class: "empty muted" }, ["No transactions in this period"])); body.appendChild(c); return; }
+
+      var tbody = h("tbody", {});
+      var bfRow = h("tr", { class: "bf" }, [
+        h("td", {}, ["Opening balance b/f"]), h("td", { class: "r" }, [""]), h("td", { class: "r" }, [""]),
+        h("td", { class: "r" }, [h("span", { class: "amt" + (bf < 0 ? " neg" : "") }, [money0(bf)])])
+      ]);
+      var list = order === "asc" ? rows : rows.slice().reverse();
+      if (order === "asc") tbody.appendChild(bfRow);
+      list.forEach(function (e) {
+        var tr = h("tr", { title: "Open the transactions of " + fmtIso(e.key), onclick: function () {
+          txState.from = e.key; txState.to = e.key; txState.page = 1; go("transactions"); } }, [
+          h("td", { class: "dt", html: "<b>" + esc(fmtIso(e.key)) + "</b><small>" + DAYS_L[e.date.getDay()] + " · " + e.n + (e.n === 1 ? " entry" : " entries") + "</small>" }),
+          moneyCell(e.in, "in"), moneyCell(e.out, "out"),
+          h("td", { class: "r" }, [h("span", { class: "amt" + (e.close < 0 ? " neg" : "") }, [money0(e.close)])])
+        ]);
+        tbody.appendChild(tr);
+      });
+      if (order !== "asc") tbody.appendChild(bfRow);
+      var table = h("table", { class: "data daybook" }, [
+        h("thead", {}, [h("tr", {}, [h("th", {}, ["Date"]), h("th", { class: "r" }, ["Inward"]), h("th", { class: "r" }, ["Outward"]), h("th", { class: "r" }, ["Closing Balance"])])]),
+        tbody,
+        h("tfoot", {}, [h("tr", {}, [
+          h("td", {}, ["Total"]),
+          h("td", { class: "r" }, [h("span", { class: "amt in" }, [money0(tin)])]),
+          h("td", { class: "r" }, [h("span", { class: "amt out" }, [money0(tout)])]),
+          h("td", { class: "r" }, [h("span", { class: "amt" + (closing < 0 ? " neg" : "") }, [money0(closing)])])
+        ])])
+      ]);
+      c.appendChild(h("div", { class: "table-wrap" }, [table]));
+      body.appendChild(c);
+      if (data.undated) body.appendChild(h("div", { class: "hint", style: "margin-top:10px" }, [data.undated + " record(s) without a valid Expense Date are not shown."]));
+    }
+    function exportCsv() {
+      if (!view) return;
+      var lines = ["Date,Inward,Outward,Closing Balance", "Opening balance b/f,,," + Math.round(view.bf)];
+      view.rows.forEach(function (e) { lines.push([fmtIso(e.key), Math.round(e.in), Math.round(e.out), Math.round(e.close)].join(",")); });
+      lines.push(["Total", Math.round(view.tin), Math.round(view.tout), Math.round(view.closing)].join(","));
+      var blob = new Blob(["﻿" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+      var a = h("a", { href: URL.createObjectURL(blob), download: "oakcraft-daybook-" + (view.r.from || "start") + "-to-" + (view.r.to || isoOf(t)) + ".csv" });
+      document.body.appendChild(a); a.click(); a.remove();
+    }
+    sync(); run();
+  };
+
+  /* ----- Monthly Summary ----- */
+  Views.monthly = function (v) {
+    var refreshB = h("button", { class: "btn sm ghost", onclick: function () { run(); } }, ["↻ Refresh"]);
+    v.appendChild(h("div", { class: "section-title" }, [
+      h("div", {}, [h("h3", {}, ["Month-wise performance"]), h("div", { class: "sub" }, ["Received, expenses and closing balance for every month, calculated from active transaction records"])]),
+      refreshB
+    ]));
+    var body = h("div", {}); v.appendChild(body);
+    function run() {
+      body.innerHTML = ""; loader(body);
+      loadLedger().then(function (L) {
+        body.innerHTML = "";
+        if (!L.ok) { body.appendChild(errorCard(L.error)); return; }
+        if (!L.days.length) { body.appendChild(h("div", { class: "card" }, [h("div", { class: "empty muted" }, ["No transactions yet"])])); return; }
+        // one bucket per (year, month) — the same month in different years stays separate
+        var months = {}, order = [];
+        L.days.forEach(function (e) {
+          var k = e.key.slice(0, 7);
+          var m = months[k];
+          if (!m) { m = months[k] = { key: k, y: +k.slice(0, 4), mo: +k.slice(5, 7), in: 0, out: 0, n: 0, open: e.open, close: e.close }; order.push(k); }
+          m.in += e.in; m.out += e.out; m.n += e.n; m.close = e.close; // close = balance after the month's last day
+        });
+        var nowKey = new Date().getFullYear() + "-" + p2(new Date().getMonth() + 1);
+        var years = {};
+        order.forEach(function (k) { var m = months[k]; (years[m.y] = years[m.y] || []).push(m); });
+        Object.keys(years).sort(function (a, b) { return b - a; }).forEach(function (y) {
+          var ms = years[y].slice().sort(function (a, b) { return b.key < a.key ? -1 : 1; }); // newest month first
+          var yin = 0, yout = 0; ms.forEach(function (m) { yin += m.in; yout += m.out; });
+          var yclose = ms[0].close, live = ms[0].key === nowKey;
+          body.appendChild(h("div", { class: "year-head" }, [
+            h("h3", {}, [String(y)]),
+            h("div", { class: "yr-stats", html:
+              "<span>Received <b>" + money0(yin) + "</b></span><span>Expenses <b>" + money0(yout) + "</b></span>" +
+              "<span>" + (live ? "Closing so far" : "Year closing") + " <b>" + money0(yclose) + "</b></span>" })
+          ]));
+          var grid = h("div", { class: "month-grid" });
+          ms.forEach(function (m) {
+            var net = m.in - m.out, tot = (m.in + m.out) || 1, isLive = m.key === nowKey;
+            var badge = isLive ? h("span", { class: "badge live dot" }, ["In progress"])
+              : h("span", { class: "badge " + (net >= 0 ? "net-pos" : "net-neg") }, [(net >= 0 ? "+" : "−") + money0(Math.abs(net))]);
+            var card = h("div", { class: "mcard" + (m.close < 0 ? " neg" : ""), title: "Open the Daybook for " + MONTHS_L[m.mo - 1] + " " + m.y, onclick: function () {
+              var last = new Date(m.y, m.mo, 0);
+              LS.set("oc_db_range", "custom"); LS.set("oc_db_from", m.key + "-01"); LS.set("oc_db_to", isoOf(last)); go("daybook"); } }, [
+              h("div", { class: "m-top" }, [
+                h("div", { class: "m-name", html: esc(MONTHS_L[m.mo - 1]) + " " + m.y + "<small>" + m.n + (m.n === 1 ? " entry" : " entries") + " · Opening " + esc(money0(m.open)) + "</small>" }),
+                badge
+              ]),
+              h("div", { class: "m-row in" }, [h("span", { class: "dotlbl" }, ["Total Received"]), h("b", {}, [money0(m.in)])]),
+              h("div", { class: "m-row out" }, [h("span", { class: "dotlbl" }, ["Total Expenses"]), h("b", {}, [money0(m.out)])]),
+              h("div", { class: "m-bar", html: '<div class="i" style="width:' + (m.in / tot * 100).toFixed(1) + '%"></div><div class="o" style="width:' + (m.out / tot * 100).toFixed(1) + '%"></div>' }),
+              h("div", { class: "m-close" }, [
+                h("div", { class: "lbl" }, [isLive ? "Closing (so far)" : "Closing Balance"]),
+                h("div", { class: "val" }, [money0(m.close)])
+              ])
+            ]);
+            grid.appendChild(card);
+          });
+          body.appendChild(grid);
+        });
       });
     }
     run();
