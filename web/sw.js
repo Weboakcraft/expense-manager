@@ -2,7 +2,7 @@
    Network-first for the app's own files, so every redeploy shows up right
    away; the cached copy is used only when the device is offline.
    Cross-origin requests (Apps Script API, fonts) pass straight through. */
-var CACHE = "oakcraft-exp-v2";
+var CACHE = "oakcraft-exp-v4";
 var SHELL = [
   "./", "./index.html",
   "./css/styles.css",
